@@ -27,7 +27,7 @@ for n,f,b in(('tee','male_casualsuit06',[(.12,.08,.62,.26)]),('jacket','male_cas
     if N is None:N=np.full((8,8,3),(255,128,128),np.uint8)
     wr('suit_'+n+'_n',N[...,:3],1024,88);print(n,d.shape,N.shape)
 wr('shoe',rd('clothes/shoes06/shoes06_diffuse.png')[...,:3],1024);wr('eye',rd('eyes/materials/brown_eye.png')[...,:3],512,90)
-b=cv2.resize(rd('eyebrows/eyebrow006/eyebrow006.png'),(512,512));l=cv2.resize(rd('eyelashes/eyelashes02/eyelashes02.png'),(512,512));print(b.shape,l.shape);wr('brow',np.hstack([b,l]).astype(np.uint8),1024) if 0 else cv2.imwrite(OUT+'/brow.webp',np.hstack([b,l]),[cv2.IMWRITE_WEBP_QUALITY,88])
+b=cv2.resize(rd('eyebrows/eyebrow012/eyebrow012.png'),(512,512));l=cv2.resize(rd('eyelashes/eyelashes02/eyelashes02.png'),(512,512));print(b.shape,l.shape);wr('brow',np.hstack([b,l]).astype(np.uint8),1024) if 0 else cv2.imwrite(OUT+'/brow.webp',np.hstack([b,l]),[cv2.IMWRITE_WEBP_QUALITY,88])
 import glob
 for k,f in dict(short='short01',quiff='short02',side='short04',afro='afro01',tail='ponytail01',bob='bob01').items():
     i=cv2.imread(glob.glob(f'{S}/hair/{f}/*_diffuse.png')[0],cv2.IMREAD_UNCHANGED);i=i[:,:,:4];i=cv2.resize(i,(1024,1024),interpolation=cv2.INTER_AREA);a=i[...,3];g=i[...,:3].astype(np.float32).mean(2);mu=g[a>128].mean();L=np.clip(g/mu*105,0,255)

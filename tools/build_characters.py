@@ -175,6 +175,31 @@ def armparam(v,p,w,J):
         a,b,c=J['uparm'+s],J['forearm'+s],J['hand'+s];ww=w[:,[B['uparm'+s],B['forearm'+s],B['hand'+s]]].sum(1);t1=((p-a)@(b-a))/((b-a)@(b-a));t2=((p-b)@(c-b))/((c-b)@(c-b));k=ww>.35
         arm[k]=np.where(t1<1,np.clip(t1,0,1),1+np.clip(t2,0,2))[k];aw+=ww
     return arm,aw
+import drape as DR
+def cloth(pc,v,outfit,k,J):
+    # simula playera y short sobre el cuerpo; las variantes a y f ademas hornean pliegues y sombras
+    q=F[G=='body'];tx=OUT+'/tex/'
+    for p in pc:
+        pt=int(p.part[0])
+        if pt not in(P['shirt'],P['up'],P['shorts']):continue
+        y=p.v[:,1]
+        if pt==P['shorts']:pin=smoothstep(y.max()-.05,y.max()-.02,y);n=normals(p.v,p.q);nm='short_d' if k=='a' else None;g=.075
+        else:
+            nk=np.linalg.norm((p.v-J['neck'])*[1,.6,1],axis=1);pin=smoothstep(.135,.105,nk);nm=dict(kit='kit_d',tee='tee_d').get(outfit) if k=='a' else 'kitf_d' if k=='f' and outfit=='kit' else None;g=.045 if outfit=='kit' else .035
+        bv=v if pt==P['shorts'] or outfit!='kit' else v+normals(v,q)*(.013*smoothstep(J['spine'][1]+.10,J['spine'][1]-.02,v[:,1]))[:,None]
+        base=Piece(p.v,p.q,p.uv,p.w,p.part,p.loose,p.trim);nv,H=DR.drape(base,bv,q,pin,grow=g)
+        if not np.isfinite(nv).all() or np.linalg.norm(nv-p.v,axis=1).max()>.25:print('  tela inestable, se queda la original');bpy.data.objects.remove(H);continue
+        if nm:DR.bake(base,nv,H,tx+nm+'.webp',1024 if pt!=P['shorts'] else 512)
+        bpy.data.objects.remove(H);p.v=nv
+def scalp(v,J):
+    # cuero cabelludo para el pelo por capas: r=largo (degradado a los lados), g=densidad en la orilla
+    Q=F[G=='body'];n=normals(v,Q);h=J['head'];y=v[:,1];x=v[:,0];z=v[:,2];ey=v[np.unique(F[G=='helper-l-eye'])].mean(0);f=np.abs(x)/.075
+    front=ey[1]+.060-.010*f**2;back=ey[1]-.052;zz=smoothstep(ey[2]-.045,ey[2]-.09,z);line=front*(1-zz)+back*zz
+    side=smoothstep(.052,.066,np.abs(x))*smoothstep(ey[2]-.03,ey[2]-.05,z);line=np.where((side>0)&(z>ey[2]-.105),np.minimum(line,line*(1-side)+(ey[1]-.004)*side),line)
+    Wh=W[:,BONES.index('head')]>.5;ear=(np.abs(x)>.069)&(y<ey[1]+.014)&(z>ey[2]-.115)&(z<ey[2]-.052);m=Wh&(y>line-.012)&~ear;fq=Q[m[Q].all(1)]
+    top=y[Wh].max();ln=smoothstep(ey[1]+.012,ey[1]+.072,y+.012*smoothstep(ey[2]-.03,ey[2]-.1,z)*-1);sd=np.clip(smoothstep(.040,.060,np.abs(x))+smoothstep(ey[2]-.09,ey[2]-.13,z),0,1);dn=smoothstep(line-.010,line+.014+.052*sd,y)
+    ids,inv=np.unique(fq,return_inverse=True);o=DR.obj('hair_scalp',(v+n*.0006-h)[ids],inv.reshape(fq.shape));ca=o.data.color_attributes.new('Col','FLOAT_COLOR','POINT');c=np.ones((len(ids),4));c[:,0]=ln[ids];c[:,1]=dn[ids];ca.data.foreach_set('color',c.reshape(-1));o.data.color_attributes.active_color=ca
+    DR.act(o);s_=o.modifiers.new('s','SUBSURF');s_.levels=1;bpy.ops.object.modifier_apply(modifier='s');print('cuero',len(o.data.vertices))
 def make(v,outfit,fem=False):
     J=joints(v);B={b:i for i,b in enumerate(BONES)};bf=G=='body';Q=F[bf];QU=UV[FU[bf]];n=normals(v,Q);y=v[:,1]
     kneey=J['shinL'][1];anky=J['footL'][1];crotch=J['thighL'][1]-.085;pieces=[];hide=np.zeros(len(v),bool)
@@ -226,7 +251,7 @@ def make(v,outfit,fem=False):
     kf=~hide[Q].all(1);pieces.append(compact(v,Q[kf],W,P['skin'],0,uvq=QU[kf]))
     # ---- ojos, cejas, pestanas ----
     p,w,a=fit(v,'eyes/low-poly/low-poly.mhclo');q=a['f'];zc=[p[p[:,0]*s>0][:,2].mean() for s in(1,-1)];keep=p[q].mean(1)[:,2]>min(zc)-.002;ids,qi=sub(p,q,keep);pieces.append(Piece(p[ids],qi,a['uv'][a['fu']][keep],w[ids],np.full(len(qi),P['eye']),np.zeros(len(ids))))
-    for f,o,pt in(('eyebrows/eyebrow006/eyebrow006.mhclo',0,'brow'),('eyelashes/eyelashes02/eyelashes02.mhclo',.5,'lashc')):
+    for f,o,pt in(('eyebrows/eyebrow012/eyebrow012.mhclo',0,'brow'),('eyelashes/eyelashes02/eyelashes02.mhclo',.5,'lashc')):
         p,w,a=fit(v,f);uvq=a['uv'][a['fu']].copy();uvq[...,0]=uvq[...,0]*.5+o;pieces.append(Piece(p,a['f'],uvq,w,np.full(len(a['f']),P[pt]),np.zeros(len(p))))
     return pieces,J
 def hairs(v,J,styles):
@@ -369,9 +394,12 @@ if __name__=='__main__':
         if k not in only:continue
         reset();fem=k=='f';v=shape(mix,gen,mu,we);J=joints(v);arm=armature('rig',J)
         for o in(('kit','tee','hoodie') if not fem else ('kit','tee')):
-            pc,_=make(v,o,fem);ao(pc)
+            pc,_=make(v,o,fem)
+            if o!='hoodie':cloth(pc,v,o,k,J)
+            ao(pc)
             if k=='a':toblender(o+'_hi',pc,J,arm)
             toblender(o+'_lo',pc,J,arm,.42)
         hairs(v,J,MALE if not fem else dict(tail='ponytail01',bob='bob01'))
+        scalp(v,J)
         if k=='a':hair(v,J,'cap')
         export(f'{OUT}/char_{k}.glb')

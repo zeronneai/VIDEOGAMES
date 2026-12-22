@@ -112,9 +112,9 @@ def keys(name,ks,loop=False,**kw):
     for i in range(1,len(Q)):Q[i]*=np.where((Q[i]*Q[i-1]).sum(-1)<0,-1,1)[:,None]
     put(name,Q,np.array(H,float),loop=loop,**kw)
 hy=JP['hips'][1]
-AD=dict(uparmL=(8,0,-45),uparmR=(8,0,45),forearmL=(-24,0,0),forearmR=(-24,0,0))
+AD=dict(uparmL=(5,-4,-43),uparmR=(5,4,43),forearmL=(-11,6,2),forearmR=(-11,-6,-2))
 i0=pose(**AD,thighL=(-3,6,-5),thighR=(-1,-8,4),shinL=(5,0,0),shinR=(3,0,0),footL=(-2,0,0),spine=(1,0,0),head=(-2,4,0))
-i1=pose(**{**AD,'uparmL':(6,0,-43),'uparmR':(10,0,43)},thighL=(-3,6,-4),thighR=(-2,-8,5),shinL=(6,0,0),shinR=(5,0,0),footL=(-2,0,0),chest=(-2.5,0,0),spine=(1,2,1),head=(1,-6,0))
+i1=pose(**{**AD,'uparmL':(3,-4,-41),'uparmR':(7,4,41)},thighL=(-3,6,-4),thighR=(-2,-8,5),shinL=(6,0,0),shinR=(5,0,0),footL=(-2,0,0),chest=(-2.5,0,0),spine=(1,2,1),head=(1,-6,0))
 keys('idle',[(0,i0,(0,hy-.004,0)),(1.7,i1,(.006,hy-.009,0)),(3.4,i0,(0,hy-.004,0))],True)
 r0=pose(uparmL=(-12,0,-22),uparmR=(-12,0,22),forearmL=(-62,18,0),forearmR=(-62,-18,0),hips=(10,0,0),spine=(10,0,0),chest=(6,0,0),neck=(-10,0,0),head=(-12,0,0),thighL=(-46,10,11),thighR=(-46,-10,-11),shinL=(66,0,0),shinR=(66,0,0),footL=(-30,0,0),footR=(-30,0,0))
 r1=pose(uparmL=(-6,0,-18),uparmR=(-18,0,18),forearmL=(-56,18,0),forearmR=(-66,-18,0),hips=(11,3,1),spine=(11,0,0),chest=(6,0,0),neck=(-10,0,0),head=(-13,0,0),thighL=(-49,10,11),thighR=(-46,-10,-11),shinL=(71,0,0),shinR=(66,0,0),footL=(-33,0,0),footR=(-30,0,0))

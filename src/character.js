@@ -1,22 +1,23 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
-export const Assets = { variants: {}, hair: {}, clips: {}, bones: [], skin: null };
+export const Assets = { variants: {}, tex: {}, clips: {}, bones: [], skin: null };
 const BASE = import.meta.env.BASE_URL + 'assets/';
 const gltf = new GLTFLoader();
 
 export async function loadCharacters() {
-  const [meta, bin, hair, skin, ...vs] = await Promise.all([
-    fetch(BASE + 'anims.json').then(r => r.json()), fetch(BASE + 'anims.bin').then(r => r.arrayBuffer()), gltf.loadAsync(BASE + 'hair.glb'),
-    new THREE.TextureLoader().loadAsync(BASE + 'skin.jpg'), ...['a', 'b', 'c', 'd', 'f'].map(k => gltf.loadAsync(BASE + `char_${k}.glb`))]);
+  const TL = new THREE.TextureLoader(), T = (n, srgb = true, rep) => TL.loadAsync(BASE + 'tex/' + n + '.webp').then(t => { t.flipY = false; t.anisotropy = 8; if (srgb) t.colorSpace = THREE.SRGBColorSpace; if (rep) t.wrapS = t.wrapT = THREE.RepeatWrapping; return Assets.tex[n] = t; });
+  const texP = Promise.all([...['skin_claro', 'skin_asia', 'skin_oscuro', 'skin_mujer', 'suit_tee', 'suit_jacket', 'suit_fem', 'shoe', 'eye', 'brow', ...['short', 'quiff', 'side', 'afro', 'tail', 'bob'].map(k => 'hair_' + k)].map(n => T(n)), ...['suit_tee_n', 'suit_jacket_n', 'suit_fem_n'].map(n => T(n, false)), T('jersey_n', false, true)]);
+  const [meta, bin, ...vs] = await Promise.all([
+    fetch(BASE + 'anims.json').then(r => r.json()), fetch(BASE + 'anims.bin').then(r => r.arrayBuffer()), ...['a', 'b', 'c', 'd', 'f'].map(k => gltf.loadAsync(BASE + `char_${k}.glb`))]);
   Assets.bones = meta.bones;
   for (const [k, c] of Object.entries(meta.clips)) Assets.clips[k] = { ...c, q: new Int16Array(bin, c.q, c.n * meta.bones.length * 4), h: new Float32Array(bin, c.h, c.n * 3), dur: (c.loop ? c.n : c.n - 1) / 30, name: k };
-  skin.flipY = false; skin.colorSpace = THREE.SRGBColorSpace; skin.anisotropy = 4; Assets.skin = skin;
-  hair.scene.traverse(o => { if (o.isMesh) Assets.hair[o.name.replace('hair_', '')] = o.geometry; });
+  await texP;
   vs.forEach((g, i) => {
-    const v = { geo: {} };
+    const v = { geo: {}, hair: {} };
     g.scene.updateMatrixWorld(true);
     g.scene.traverse(o => {
+      if (o.isMesh && o.name.startsWith('hair_')) v.hair[o.name.slice(5)] = o.geometry;
       if (!o.isSkinnedMesh) return;
       v.geo[o.name] = o.geometry; o.geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, .9, 0), 1.6);
       if (!v.skel) { v.order = o.skeleton.bones.map(b => b.name); v.inv = o.skeleton.boneInverses; v.pos = {}; o.skeleton.bones.forEach(b => { v.pos[b.name] = b.position.clone(); v.pos[b.name].parent = b.parent?.isBone ? b.parent.name : null; }); v.skel = true; }
@@ -35,15 +36,15 @@ export function bodyMaterial(look) {
   const m = new THREE.MeshStandardMaterial({ roughness: .8, envMapIntensity: .9 });
   const c = x => ({ value: new THREE.Color(x) });
   const u = m.userData.u = {
-    uSkinMap: { value: Assets.skin }, uSkin: c(look.skin || '#d9a27e'), uIris: c(look.iris || '#4a2f1b'), uShirt: c('#fff'), uShirt2: c('#111'), uShorts: c('#111'), uSocks: c('#fff'), uTrim: c('#222'), uShoe: c('#fff'), uShoe2: c('#f03'), uSole: c('#ddd'),
+    uSkinMap: { value: Assets.tex.skin_claro }, uSuit: { value: Assets.tex.suit_tee }, uSuitN: { value: Assets.tex.suit_tee_n }, uShoeMap: { value: Assets.tex.shoe }, uEyeMap: { value: Assets.tex.eye }, uBrow: { value: Assets.tex.brow }, uJer: { value: Assets.tex.jersey_n }, uHairC: c('#1a1210'), uUp: c('#ffffff'), uLow: c('#ffffff'), uLowRaw: { value: 1 }, uSkin: c(look.skin || '#d9a27e'), uIris: c(look.iris || '#4a2f1b'), uShirt: c('#fff'), uShirt2: c('#111'), uShorts: c('#111'), uSocks: c('#fff'), uTrim: c('#222'), uShoe: c('#fff'), uShoe2: c('#f03'), uSole: c('#ddd'),
     uPat: { value: 0 }, uNum: { value: null }, uHasNum: { value: 0 }, uDrag: { value: new THREE.Vector3() }, uTime: Time, uWet: Wet, uSweat: { value: 0 }, uDirt: { value: 0 }
   };
   m.onBeforeCompile = s => {
     Object.assign(s.uniforms, u);
     s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>
-      attribute vec4 color; attribute vec2 uv; varying float vPart; varying float vLoose; varying float vTrim; varying vec2 vU; varying vec3 vRest; uniform vec3 uDrag; uniform float uTime;`.replace('attribute vec2 uv; ', ''))
+      attribute vec4 color; attribute vec2 uv; varying float vPart; varying float vLoose; varying float vTrim; varying float vAO; varying vec2 vU; varying vec3 vRest; varying vec3 vRN; uniform vec3 uDrag; uniform float uTime;`.replace('attribute vec2 uv; ', ''))
       .replace('#include <skinning_vertex>', `#include <skinning_vertex>
-      vPart=color.r*16.; vLoose=color.g; vTrim=color.b; vU=uv; vRest=position;
+      vPart=color.r*16.; vLoose=color.g; vTrim=color.b; vAO=color.a; vRN=normal; vU=uv; vRest=position;
       { // tela: el arrastre pega la prenda al cuerpo de un lado y la infla del otro
         vec3 nn=objectNormal/max(length(objectNormal),1e-4); vec3 d=uDrag; float k=dot(d,nn); d-=nn*min(k,0.)*.92;
         float sp=length(uDrag); float t=uTime*(7.+sp*30.);
@@ -51,31 +52,39 @@ export function bodyMaterial(look) {
         transformed+=color.g*(d*(1.+.25*fl)+nn*(fl*(.0022+sp*.11)+.002));
       }`);
     s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>
-      varying float vPart; varying float vLoose; varying float vTrim; varying vec2 vU; varying vec3 vRest; uniform sampler2D uSkinMap,uNum; uniform vec3 uSkin,uIris,uShirt,uShirt2,uShorts,uSocks,uTrim,uShoe,uShoe2,uSole,uDrag; uniform float uPat,uHasNum,uTime,uWet,uSweat,uDirt; ${NOISE}
+      varying float vPart; varying float vLoose; varying float vTrim; varying float vAO; varying vec2 vU; varying vec3 vRest; varying vec3 vRN; uniform sampler2D uSkinMap,uNum,uSuit,uSuitN,uShoeMap,uEyeMap,uBrow,uJer; uniform vec3 uHairC,uUp,uLow; uniform float uLowRaw; float lum(vec3 c){return dot(c,vec3(.3,.59,.11));}
+ uniform vec3 uSkin,uIris,uShirt,uShirt2,uShorts,uSocks,uTrim,uShoe,uShoe2,uSole,uDrag; uniform float uPat,uHasNum,uTime,uWet,uSweat,uDirt; ${NOISE}
       float gRough; vec3 gN; float clothH(vec2 p){return fb(p*vec2(6.,2.6)+vec2(fb(p*3.)*2.6,0.));}`)
       .replace('#include <map_fragment>', `
-      int P=int(vPart+.5); vec3 col; gRough=.85; bool cloth=(P==2||P==3||P==4||P==7); vec2 cu=vec2(vU.x,1.-vU.y);
-      if(P==0){ vec3 t=texture2D(uSkinMap,vU).rgb; col=uSkin*t*1.08; gRough=mix(.56,.3,max(uSweat*.7,uWet*.8))+.12*vn(vRest.xy*400.); }
-      else if(P==1){ vec2 e=vec2(vU.x,1.-vU.y)-.5; float r=length(e)*2.; col=mix(vec3(.86,.83,.8),uIris*(.6+.9*vn(vec2(atan(e.y,e.x)*9.,r*6.))),smoothstep(.47,.43,r)); col*=mix(.25,1.,smoothstep(.0,.06,abs(r-.45))*.7+.3); col=mix(vec3(.01),col,smoothstep(.17,.21,r)); gRough=.06; }
-      else if(P==2){ float a=vU.x<.5?vU.x*2.:(1.-vU.x)*2.; float x=(a-.5)*.9,y=cu.y; float k=0.;
+      int P=int(vPart+.5); vec3 col; gRough=.85; bool cloth=(P==2||P==3||P==4||P==7); bool suit=(P==2||P==9||P==10); vec2 cu=vec2(vU.x,1.-vU.y);
+      if(P==0){ vec3 t=texture2D(uSkinMap,vU).rgb; col=uSkin*t; float pore=vn(vU*900.); float oil=smoothstep(1.52,1.6,vRest.y)*.08; gRough=mix(.60-oil,.3,max(uSweat*.7,uWet*.8))+.16*(pore-.5); }
+      else if(P==1){ col=texture2D(uEyeMap,vU).rgb; gRough=.05; } else if(P==99){ vec2 e=vec2(vU.x,1.-vU.y)-.5; float r=length(e)*2.; col=mix(vec3(.86,.83,.8),uIris*(.6+.9*vn(vec2(atan(e.y,e.x)*9.,r*6.))),smoothstep(.47,.43,r)); col*=mix(.25,1.,smoothstep(.0,.06,abs(r-.45))*.7+.3); col=mix(vec3(.01),col,smoothstep(.17,.21,r)); gRough=.06; }
+      else if(P==2){ float x=vRest.x,y=clamp((vRest.y-.75)/.85,0.,1.); float k=0.;
         if(uPat>.5&&uPat<1.5) k=smoothstep(-.12,.12,sin(x*62.8)); else if(uPat<2.5&&uPat>1.5) k=smoothstep(-.12,.12,sin(y*52.)); else if(uPat<3.5&&uPat>2.5) k=smoothstep(.052,.045,abs(x*.75+y*.62-.42)); else if(uPat<4.5&&uPat>3.5) k=smoothstep(-.004,.004,x); else if(uPat>4.5) k=smoothstep(.85,.1,y)+.35*(vn(vec2(x*40.,y*30.))-.5);
         col=mix(uShirt,uShirt2,clamp(k,0.,1.));
-        if(uHasNum>.5&&abs(vRest.x)<.2){ bool back=vU.x>.5; vec2 n=back?vec2(.5-x/.34,1.-(y-.33)/.47):vec2(.5+(x-.075)/.10,1.-(y-.60)/.115); if(n.x>0.&&n.x<1.&&n.y>0.&&n.y<1.){ vec4 nt=texture2D(uNum,vec2(back?n.x*.5:n.x*.5+.5,1.-n.y)); col=mix(col,nt.rgb,nt.a);} } }
+        if(uHasNum>.5&&abs(vRest.x)<.2){ bool back=vRN.z<0.; vec2 n=back?vec2(.5-x/.34,1.-(y-.36)/.42):vec2(.5+(x-.075)/.10,1.-(y-.60)/.115); if(n.x>0.&&n.x<1.&&n.y>0.&&n.y<1.){ vec4 nt=texture2D(uNum,vec2(back?n.x*.5:n.x*.5+.5,1.-n.y)); col=mix(col,nt.rgb,nt.a);} } }
       else if(P==3) col=uShorts; else if(P==4) {col=uSocks; col*=.9+.1*step(.5,fract(cu.y*160.));} else if(P==7) col=uTrim;
       else if(P==5){ float w=smoothstep(.03,.0,abs(vU.y-.45-.35*sin(vU.x*5.+.6))-.035)*step(.18,vU.x)*step(vU.x,.68); col=mix(uShoe,uShoe2,w); float lace=step(.45,fract(vU.x*22.))*smoothstep(.62,.7,1.-vU.y)*step(.5,vU.x)*step(vU.x,.74); col=mix(col,vec3(.92),lace*.8); gRough=.34; }
-      else if(P==6){ col=uSole; gRough=.6; } else { col=vec3(.03); if(fract(vU.x)<0.) discard; }
-      if(cloth){ gRough=.88; if(P==2) col=mix(uTrim,col,smoothstep(.30,.33,vTrim)); else col=mix(uTrim,col,smoothstep(.36,.39,vTrim)); col*=.72+.28*smoothstep(.0,.05,abs(vTrim-.34)); float w=clothH(vec2(vRest.x+vRest.z*.7,vRest.y)*2.2+uDrag.xz*vLoose*3.); col*=.86+.24*w; col*=.965+.07*step(.5,fract((vRest.x+vRest.y)*420.)); col=mix(col,col*.62,uWet*.8); gRough=mix(gRough,.55,uWet); }
+      else if(P==6){ col=uSole; gRough=.45; } else if(P==9){ vec3 t=texture2D(uSuit,vU).rgb; col=t; float w=min(1.,lum(t)*1.25); col=uUp.r<0.?t:uUp*w; gRough=.9; } else if(P==10){ vec3 t=texture2D(uSuit,vU).rgb; col=mix(uLow*min(1.,lum(t)*2.6),t,uLowRaw); gRough=.92; }
+      else if(P==11){ vec3 t=texture2D(uShoeMap,vU).rgb; float l=lum(t); bool sk=vRest.y>.088&&l>.0; float acc=smoothstep(.34,.5,l); col=mix(uShoe*clamp(.35+l*3.4,0.,1.1),uShoe2*min(1.,l*1.4),acc); if(vRest.y<.016) col=uSole*(.7+.3*l); if(vRest.y>.105) col=vec3(.75)*l*1.4; gRough=mix(.38,.6,vn(vU*300.)); }
+      else if(P==12||P==13){ vec4 t=texture2D(uBrow,vU); if(t.a<(P==12?.16:.4)) discard; col=P==12?uHairC*1.3+.004:vec3(.012); gRough=.7; } else { col=vec3(.03); if(fract(vU.x)<0.) discard; }
+      if(cloth){ gRough=.88; if(P==2) col=mix(uTrim,col,smoothstep(.30,.33,vTrim)); else col=mix(uTrim,col,smoothstep(.36,.39,vTrim)); col*=.72+.28*smoothstep(.0,.05,abs(vTrim-.34)); float w=clothH(vec2(vRest.x+vRest.z*.7,vRest.y)*2.2+uDrag.xz*vLoose*3.); col*=P==2?.93+.12*w:.84+.28*w; if(P==2){ float sh=lum(texture2D(uSuit,vU).rgb); col*=.55+.52*clamp(sh*1.18,0.,1.); } col*=.965+.07*step(.5,fract((vRest.x+vRest.y)*420.)); col=mix(col,col*.62,uWet*.8); gRough=mix(gRough,.55,uWet); }
+      if(P==9||P==10){col*=1.-.38*uWet;gRough=mix(gRough,.5,uWet);}
+      col*=mix(vec3(1.),P==0?vec3(.72,.50,.44)+vAO*vec3(.28,.50,.56):vec3(.38+.62*vAO),1.);
       float dirt=uDirt*smoothstep(.75,.0,vRest.y)*smoothstep(.35,.7,fb(vRest.xy*14.+vRest.z*9.)); col=mix(col,vec3(.22,.15,.08),dirt*.7);
       diffuseColor.rgb=col;`)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor=gRough;')
       .replace('#include <normal_fragment_maps>', `
-      if(cloth){ // arrugas por derivadas de un campo de altura que se mueve con la tela
+      { vec3 q0=dFdx(-vViewPosition),q1=dFdy(-vViewPosition); vec2 s0=dFdx(vU),s1=dFdy(vU); vec3 N=normal; vec3 q1p=cross(q1,N),q0p=cross(N,q0); vec3 T=q1p*s0.x+q0p*s1.x,B=q1p*s0.y+q0p*s1.y; float dt=max(dot(T,T),dot(B,B)); float iv=dt==0.?0.:inversesqrt(dt);
+        if(suit&&dt>0.){ vec3 m=texture2D(uSuitN,vU).xyz*2.-1.; m.xy*=1.35; m.y=-m.y; normal=normalize(T*iv*m.x+B*iv*m.y+N*m.z); }
+        if((cloth||P==9)&&length(vViewPosition)<7.){ vec2 cu2=vec2(vRest.x+vRest.z,vRest.y)*26.; vec3 m=texture2D(uJer,cu2).xyz*2.-1.; vec3 vx=normalize(cross(vec3(0.,1.,0.),normal)+1e-4),vy=cross(normal,vx); normal=normalize(normal+(vx*m.x+vy*m.y)*.55*smoothstep(7.,2.,length(vViewPosition))); } }
+      if(cloth&&P!=2){ // arrugas por derivadas de un campo de altura que se mueve con la tela
         float h=clothH(vec2(vRest.x+vRest.z*.7,vRest.y)*2.2+uDrag.xz*vLoose*3.)*.013*(.4+vLoose);
         vec3 dx=dFdx(vViewPosition),dy=dFdy(vViewPosition); vec3 r1=cross(dy,normal),r2=cross(normal,dx); float det=dot(dx,r1); vec3 g=sign(det)*(dFdx(h)*r1+dFdy(h)*r2); normal=normalize(abs(det)*normal+g); }`)
       .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
       if(P==0){ float fr=pow(1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.),3.); reflectedLight.directDiffuse+=uSkin*vec3(.35,.08,.04)*fr*.22*reflectedLight.directDiffuse; reflectedLight.indirectDiffuse*=vec3(1.07,1.,.97);} `);
   };
-  m.customProgramCacheKey = () => 'body1';
+  m.customProgramCacheKey = () => 'body2';
   return m;
 }
 const numCache = {};
@@ -88,13 +97,16 @@ export function numberTex(n, name, color, edge) {
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return numCache[k] = t;
 }
 const hairMat = {};
-function hairMaterial(col, cap) {
-  const k = col + !!cap; if (hairMat[k]) return hairMat[k];
-  const m = new THREE.MeshStandardMaterial({ color: col, roughness: cap ? .85 : .62, side: THREE.DoubleSide });
-  m.onBeforeCompile = s => { s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vR;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvR=position;'); s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vR;' + NOISE).replace('#include <color_fragment>', cap ? 'diffuseColor.rgb*=.9+.15*step(.5,fract((vR.x+vR.y)*300.));' : 'diffuseColor.rgb*=.35+1.25*vn(vec2(atan(vR.x,vR.z)*70.,vR.y*60.))*(.6+.8*vn(vR.xz*420.));'); };
-  m.customProgramCacheKey = () => 'hair' + !!cap; return hairMat[k] = m;
+function hairMaterial(col, kind) {
+  const cap = kind === 'cap', k = col + kind; if (hairMat[k]) return hairMat[k];
+  const m = new THREE.MeshStandardMaterial(cap ? { color: col, roughness: .85, side: THREE.DoubleSide } : { color: col, map: Assets.tex['hair_' + kind], roughness: .6, side: THREE.DoubleSide, alphaTest: .32 });
+  m.onBeforeCompile = s => { s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vR;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvR=position;'); s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vR;' + NOISE).replace('#include <color_fragment>', cap ? 'diffuseColor.rgb*=.86+.2*step(.5,fract((vR.x+vR.y)*260.))-.25*(1.-smoothstep(.0,.002,abs(vR.x)))-.2*(1.-smoothstep(.0,.0015,abs(abs(atan(vR.x,vR.z-.02))-1.05)*.07));' : 'diffuseColor.rgb=diffuse*(.12+9.*pow(texture2D(map,vMapUv).r,1.55))*(.5+.5*smoothstep(-.02,.16,vR.y));'); };
+  m.customProgramCacheKey = () => 'hair2' + cap; return hairMat[k] = m;
 }
 
+// tono: textura fotografica + tinte
+const TONES = [['claro', '#ffffff'], ['claro', '#f0d3bb'], ['claro', '#cfa585'], ['claro', '#a57c60'], ['oscuro', '#fff6ee'], ['oscuro', '#b9a79c']];
+const HAIRMAP = { short: 'short', curly: 'quiff', side: 'side', afro: 'afro', long: 'tail', bob: 'bob' };
 export const SKINS = ['#f0c3a2', '#dca680', '#c68a62', '#a56a45', '#7d4c30', '#55331f'];
 const qa = new THREE.Quaternion(), v3 = new THREE.Vector3(), v4 = new THREE.Vector3(), E = new THREE.Euler();
 const smooth = x => x * x * (3 - 2 * x);
@@ -113,12 +125,12 @@ export class Character {
   }
   wear(l) {
     Object.assign(this.look, l); l = this.look; const u = this.u, s = (k, c) => c && u[k].value.set(c);
-    s('uSkin', l.skin); s('uShirt', l.shirt); s('uShirt2', l.shirt2); s('uShorts', l.shorts); s('uSocks', l.socks); s('uTrim', l.trim); s('uShoe', l.shoe); s('uShoe2', l.shoe2); s('uSole', l.sole); u.uPat.value = l.pattern || 0;
+    const ti = Math.max(0, SKINS.indexOf(l.skin)), tn = TONES[ti], fem = l.variant === 'f', vk = l.variant === 'c' && tn[0] === 'claro' ? 'asia' : fem && tn[0] === 'claro' ? 'mujer' : tn[0]; u.uSkinMap.value = Assets.tex['skin_' + vk]; u.uSkin.value.set(tn[1]); const sk = fem ? 'fem' : l.outfit === 'hoodie' ? 'jacket' : 'tee'; u.uSuit.value = Assets.tex['suit_' + sk]; u.uSuitN.value = Assets.tex['suit_' + sk + '_n']; s('uUp', l.shirt); if (fem) u.uUp.value.multiplyScalar(1.12); else if (sk === 'jacket') u.uUp.value.multiplyScalar(3.2); u.uLowRaw.value = !l.shorts || /^#(34466b|26303f|33415c)$/.test(l.shorts) ? 1 : 0; s('uLow', l.shorts); s('uHairC', l.hairColor || '#15100d'); s('uShirt', l.shirt); s('uShirt2', l.shirt2); s('uShorts', l.shorts); s('uSocks', l.socks); s('uTrim', l.trim); s('uShoe', l.shoe); s('uShoe2', l.shoe2); s('uSole', l.sole); u.uPat.value = l.pattern || 0;
     if (l.number != null) { u.uNum.value = numberTex(l.number, l.name, l.numColor || '#fff', l.numEdge || 'rgba(0,0,0,.35)'); u.uHasNum.value = 1; } else u.uHasNum.value = 0;
     this.outfit = l.outfit || 'kit'; this.setHi(this.hi);
-    if (this.hair) this.hair.removeFromParent(); const h = l.cap ? 'cap' : l.hair; if (h && Assets.hair[h]) { this.hair = new THREE.Mesh(Assets.hair[h], hairMaterial(l.cap || l.hairColor || '#15100d', !!l.cap)); this.hair.castShadow = true; this.boneMap.head.add(this.hair); }
+    if (this.hair) this.hair.removeFromParent(); const H = this.variant.hair; let h = l.cap ? 'cap' : HAIRMAP[l.hair]; if (h && h !== 'cap' && !H[h]) h = Object.keys(H).filter(k => k !== 'cap')[(l.number || 0) % 2]; const hg = h === 'cap' ? Assets.variants.a.hair.cap : H[h]; if (hg) { this.hair = new THREE.Mesh(hg, hairMaterial(l.cap || l.hairColor || '#15100d', h)); this.hair.castShadow = true; this.boneMap.head.add(this.hair); }
   }
-  setHi(b) { this.hi = b; const g = this.variant.geo; this.mesh.geometry = (b && g[this.outfit + '_hi']) || g[this.outfit + '_lo']; }
+  setHi(b) { this.hi = b; const g = this.variant.geo; this.mesh.geometry = (b && g[this.outfit + '_hi']) || g[this.outfit + '_lo'] || g.tee_lo; }
   play(name, o = {}) { const c = Assets.clips[name]; this.shot = { c, t: o.from || 0, rate: o.rate || 1, fin: o.fin ?? .1, fout: o.fout ?? .18, hold: o.hold, mirror: o.mirror, onHit: o.onHit, hitDone: false }; return this.shot; }
   sample(c, t, out, hip, w) { // suma ponderada (nlerp)
     const f = c.loop ? ((t * 30) % c.n + c.n) % c.n : Math.min(Math.max(t * 30, 0), c.n - 1.001), i = Math.floor(f), j = c.loop ? (i + 1) % c.n : i + 1, a = f - i, N = this.bones.length * 4, q = c.q, A = i * N, B = j * N;

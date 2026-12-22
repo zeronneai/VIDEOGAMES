@@ -3,7 +3,7 @@ import { CarModel, CarInfo } from './vehicles3d.js';
 import { Colliders, groundY, RO } from './world.js';
 import { Wet } from './character.js';
 import { Night } from './sky.js';
-export const SPEC = { sedan: { acc: 6.2, top: 48, grip: 1.0, brake: 15, name: 'Norteño 4P', price: 9000 }, suv: { acc: 6.4, top: 46, grip: .95, brake: 14, name: 'Sierra Trail', price: 14000 }, coupe: { acc: 9.2, top: 64, grip: 1.16, brake: 19, name: 'Víbora GT', price: 32000 }, super: { acc: 13, top: 82, grip: 1.36, brake: 24, name: 'Relámpago V10', price: 95000 } };
+export const SPEC = { sedan: { acc: 6.2, top: 48, grip: 1.0, brake: 15, name: 'Norteño 4P', price: 9000 }, suv: { acc: 6.4, top: 46, grip: .95, brake: 14, name: 'Sierra Trail', price: 14000 }, pickup: { acc: 6, top: 47, grip: .92, brake: 14, name: 'La Troca', price: 12000 }, electric: { acc: 8.6, top: 56, grip: 1.1, brake: 18, name: 'Volta E', price: 26000 }, coupe: { acc: 9.2, top: 64, grip: 1.16, brake: 19, name: 'Víbora GT', price: 32000 }, super: { acc: 13, top: 82, grip: 1.36, brake: 24, name: 'Relámpago V10', price: 95000 } };
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x)), wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
 export class Vehicle {
   constructor(scene, type, color, o = {}) {

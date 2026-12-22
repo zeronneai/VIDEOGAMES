@@ -87,8 +87,21 @@ def shape(mix,gender,muscle,weight):
             if ma*wa>0: v+=ma*wa*target(f'universal-{gender}-young-{mk}-{wk}')
     v*=.1; b=np.unique(F[G=='body']); v[:,1]-=v[b,1].min(); 
     s=(1.80 if gender=='male' else 1.68)/v[b,1].max(); v*=s
-    return v
+    return relax(v)
 
+def relax(v):
+    # dedos relajados: cada falange gira sobre su articulacion
+    v=v.copy();jt=lambda b,e='head':v[np.array(skel['joints'][skel['bones'][b][e]])].mean(0)
+    for s in 'LR':
+        k=jt(f'finger2-1.{s}');p=jt(f'finger5-1.{s}');w=jt(f'wrist.{s}');pn=np.cross(k-w,p-w);pn/=np.linalg.norm(pn)
+        if pn[1]>0:pn=-pn
+        for f in range(1,6):
+            for g in range(1,4):
+                b=f'finger{f}-{g}.{s}'
+                if b not in skel['bones']:continue
+                m=rawmask([f'finger{f}-{h}.{s}' for h in range(g,4)]);o=jt(b);d=jt(b,'tail')-o;d/=np.linalg.norm(d);ax=np.cross(d,pn);ax/=np.linalg.norm(ax);a=math.radians((10 if f==1 else 16+f*3.2)*(1 if g<3 else .8))
+                x=v-o;r=x*math.cos(a)+np.cross(ax,x)*math.sin(a)+ax*(x@ax)[:,None]*(1-math.cos(a));v=v+(r-x)*np.clip(m,0,1)[:,None]
+    return v
 def joints(v):
     J={}
     for b in BONES:
@@ -110,96 +123,145 @@ def smooth_boundary(v,q,bd,it):
         s=np.zeros_like(v);np.add.at(s,e[:,0],v[e[:,1]]);np.add.at(s,e[:,1],v[e[:,0]]);k=c>1;v[k]+=(s[k]/c[k][:,None]-v[k])*.5
     return v
 
-def make(v,outfit):
-    J=joints(v);bf=G=='body';Q=F[bf];QU=UV[FU[bf]];n=normals(v,Q);B={b:i for i,b in enumerate(BONES)}
-    y=v[:,1];hipy=J['thighL'][1];kneey=J['shinL'][1];anky=J['footL'][1]
-    arm=np.zeros(len(v))  # 0 hombro 1 codo 2 muneca
+SYS=os.environ['SYS']
+P.update(up=9,low=10,shoet=11,brow=12,lashc=13)
+def mhclo(path):
+    """lee un asset .mhclo de MakeHuman: ajuste baricentrico sobre el cuerpo"""
+    d=os.path.dirname(path);ref=[];sc={};sect=None;dele=np.zeros(len(V),bool);objf=None
+    for l in open(path,errors='ignore'):
+        t=l.split()
+        if not t or t[0][0]=='#':continue
+        if t[0]=='verts':sect='v';continue
+        if t[0]=='delete_verts':sect='d';continue
+        if t[0]=='obj_file':objf=t[1];continue
+        if t[0][1:]=='_scale':sc['xyz'.index(t[0][0])]=(int(t[1]),int(t[2]),float(t[3]));continue
+        if sect=='v' and (t[0].isdigit()):ref.append([float(x) for x in t] if len(t)>=9 else [float(t[0])]*3+[1,0,0,0,0,0])
+        elif sect=='d':
+            q=' '.join(t).replace(' - ','-').split()
+            for x in q:
+                if '-' in x:a,b=x.split('-');dele[int(a):int(b)+1]=True
+                elif x.isdigit():dele[int(x)]=True
+        
+    ref=np.array([r[:9] for r in ref]);uv=[];f=[];fu=[]
+    for l in open(d+'/'+objf):
+        t=l.split()
+        if not t:continue
+        if t[0]=='vt':uv.append([float(x) for x in t[1:3]])
+        elif t[0]=='f':
+            a=[x.split('/') for x in t[1:]];a=a if len(a)==4 else a+[a[-1]]
+            if len(a)==4:f.append([int(x[0])-1 for x in a]);fu.append([int(x[1])-1 if len(x)>1 and x[1] else 0 for x in a])
+    return dict(i=ref[:,:3].astype(int),w=ref[:,3:6],o=ref[:,6:9],sc=sc,f=np.array(f),fu=np.array(fu),uv=np.array(uv) if uv else np.zeros((1,2)),dele=dele)
+_c={}
+def fit(v,path):
+    if path not in _c:_c[path]=mhclo(SYS+'/'+path)
+    a=_c[path];s=np.array([abs(v[a['sc'][k][0]][k]-v[a['sc'][k][1]][k])/a['sc'][k][2] for k in range(3)])
+    p=(v[a['i']]*a['w'][...,None]).sum(1)+a['o']*s;w=(W[a['i']]*np.clip(a['w'],0,None)[...,None]).sum(1);w/=np.maximum(w.sum(1,keepdims=True),1e-9);return p,w,a
+def comps(q,n):
+    par=np.arange(n)
+    def fd(x):
+        while par[x]!=x:par[x]=par[par[x]];x=par[x]
+        return x
+    for a,b in edges(q):
+        a,b=fd(a),fd(b)
+        if a!=b:par[a]=b
+    return np.array([fd(i) for i in range(n)])
+def bnd(q,n):
+    e=np.concatenate([q[:,[0,1]],q[:,[1,2]],q[:,[2,3]],q[:,[3,0]]]);e=e[e[:,0]!=e[:,1]];u,c=np.unique(np.sort(e,1),axis=0,return_counts=True);m=np.zeros(n,bool);m[u[c==1]]=True;return m
+def sub(p,q,keep):
+    ids,inv=np.unique(q[keep],return_inverse=True);return ids,inv.reshape(-1,4)
+def armparam(v,p,w,J):
+    B={b:i for i,b in enumerate(BONES)};arm=np.zeros(len(p));aw=np.zeros(len(p))
     for s in 'LR':
-        a,b,c=J['uparm'+s],J['forearm'+s],J['hand'+s];sel=(W[:,[B['uparm'+s],B['forearm'+s],B['hand'+s]]].sum(1)>.5)
-        t1=((v-a)@(b-a))/((b-a)@(b-a));t2=((v-b)@(c-b))/((c-b)@(c-b))
-        arm[sel]=np.where(t1<1,np.clip(t1,0,1),1+np.clip(t2,0,2))[sel]
-    armw=sum(W[:,B[k+s]] for k in('uparm','forearm','hand') for s in 'LR');legw=sum(W[:,B[k+s]] for k in('thigh','shin','foot','toe') for s in 'LR')
-    headw=W[:,B['head']]+W[:,B['neck']]
-    crotch=J['thighL'][1]-.085
-    armp=lambda t,s:np.where((t<1)[:,None],J['uparm'+s]+(J['forearm'+s]-J['uparm'+s])*np.minimum(t,1)[:,None],J['forearm'+s]+(J['hand'+s]-J['forearm'+s])*(t-1)[:,None])
-    sleeve={'kit':.72,'tee':.62,'hoodie':1.97}[outfit]
-    fall=lambda m:m[Q].all(1)
-    pieces=[]
-    # ---- camiseta ----
-    neckline=J['neck'][1]+.012+.05*smoothstep(.05,-.08,v[:,2]) 
-    torso=(armw<=.5)&(y>crotch+.015)&(y<neckline+ (0.03 if outfit=='hoodie' else 0))
-    sm=torso|((armw>.5)&(arm<sleeve))
-    sf=fall(sm)
-    base=v+n*.012; sv=smooth(base,Q[sf],14 if outfit!='hoodie' else 20,.5,mask=np.where(y>neckline-.05,.25,1.))
-    hem=smoothstep(J['chest'][1]+.05,crotch,y)*(armw<.5); fit={'kit':.012,'tee':.012,'hoodie':.022}[outfit]
-    nh=n.copy();nh[:,1]=0;nh/=np.maximum(np.linalg.norm(nh,axis=1,keepdims=True),1e-6)
-    out=np.stack([v[:,0]*1.1,0*y,v[:,2]-J['hips'][2]],1);out/=np.maximum(np.linalg.norm(out,axis=1,keepdims=True),1e-6)
-    sv+=n*fit+out*(hem*.026)[:,None]
-    aw=(armw>.5)*smoothstep(.1,sleeve,arm);sv+=n*(aw*(.018 if outfit!='hoodie' else .008))[:,None]
-    sv+=n*(noise3(v,24)*.0014*(.3+hem+aw))[:,None]
-    loose=np.clip(hem*1.0+aw*(.7 if outfit!='hoodie' else .15)+.12,0,1)*(headw<.3)
-    fq=Q[sf];bd=boundary(fq);isarm=armw>.5
-    # bordes limpios: cada vertice del borde se recorre a la linea exacta
-    nk=bd&(headw+W[:,B['chest']]+W[:,B['shoulderL']]+W[:,B['shoulderR']]>.5)&(y>J['chest'][1]+.1)&~isarm;sv[nk,1]=neckline[nk]+.004
-    he=bd&~isarm&(y<J['spine'][1]);sv[he,1]=crotch+.012
-    for s in 'LR':
-        k=bd&isarm&(v[:,0]*(1 if s=='L' else -1)>0);sl=np.full(k.sum(),sleeve);sv[k]=v[k]+n[k]*(.02 if outfit!='hoodie' else .013)+armp(sl,s)-armp(arm[k],s)
-    sv=smooth_boundary(sv,fq,bd,3)
-    ln=np.linalg.norm(J['forearmL']-J['uparmL']);trim=np.minimum(np.where(isarm,(sleeve-arm)*ln,1),np.where(isarm,1,(neckline-y)));trim[nk]=0;trim[bd&isarm]=0
-    sp=compact(sv,fq,W,P['shirt'],loose,uvq=planar_corner(v,fq),trim=np.clip(trim/.06,0,1));pieces.append(sp)
-    # ---- short / pantalon ----
-    top=crotch+.13; low={'kit':kneey+.075,'tee':anky+.035,'hoodie':anky+.055}[outfit]
-    pm=(armw<.3)&(y<top)&(y>low); pf=fall(pm); pv=smooth(v+n*.009,Q[pf],10); 
-    leg=smoothstep(crotch,low,y); c=np.where(v[:,0]>0,J['shinL'][0],J['shinR'][0]);cz=J['shinL'][2]
-    lo=np.stack([v[:,0]-c,0*y,v[:,2]-cz],1);lo/=np.maximum(np.linalg.norm(lo,axis=1,keepdims=True),1e-6)
-    pv+=n*.006+lo*(leg*{'kit':.034,'tee':.02,'hoodie':.022}[outfit])[:,None]*np.where((v[:,0]*lo[:,0]<0),.45,1)[:,None]
-    pv+=n*(noise3(v,20)*.0016*(.3+leg))[:,None]
+        a,b,c=J['uparm'+s],J['forearm'+s],J['hand'+s];ww=w[:,[B['uparm'+s],B['forearm'+s],B['hand'+s]]].sum(1);t1=((p-a)@(b-a))/((b-a)@(b-a));t2=((p-b)@(c-b))/((c-b)@(c-b));k=ww>.35
+        arm[k]=np.where(t1<1,np.clip(t1,0,1),1+np.clip(t2,0,2))[k];aw+=ww
+    return arm,aw
+def make(v,outfit,fem=False):
+    J=joints(v);B={b:i for i,b in enumerate(BONES)};bf=G=='body';Q=F[bf];QU=UV[FU[bf]];n=normals(v,Q);y=v[:,1]
+    kneey=J['shinL'][1];anky=J['footL'][1];crotch=J['thighL'][1]-.085;pieces=[];hide=np.zeros(len(v),bool)
+    suit='clothes/female_casualsuit01/female_casualsuit01.mhclo' if fem else 'clothes/male_casualsuit05/male_casualsuit05.mhclo' if outfit=='hoodie' else 'clothes/male_casualsuit06/male_casualsuit06.mhclo'
+    p,w,a=fit(v,suit);q=a['f'];uvq=a['uv'][a['fu']];cmp=comps(q,len(p));legw=sum(w[:,B[k+s]] for k in('thigh','shin','foot','toe') for s in 'LR')
+    # pantalon = componentes conexos cuyo centro queda bajo la cintura
+    lowc={c:(p[cmp==c,1].mean()<crotch+.06) for c in np.unique(cmp[q])};lowv=np.array([lowc.get(c,False) for c in cmp]);qlow=lowv[q].all(1)
+    arm,aw=armparam(v,p,w,J)
+    ups=~qlow;ids,qi=sub(p,q,ups);pu=p[ids].copy();wu=w[ids];bd=bnd(qi,len(ids));nu=normals(pu,qi)
+    lowest=pu[:,1].min();hem=smoothstep(J['chest'][1]+.05,lowest,pu[:,1])*(aw[ids]<.5);ax=smoothstep(.15,.7,arm[ids])*(aw[ids]>.5)*(1 if outfit!='hoodie' else .12)
+    if outfit=='kit':  # corte deportivo: mas suelta y un poco mas larga
+        pu[:,1]-=hem**2*.03;rd=np.stack([pu[:,0]*1.1,0*hem,pu[:,2]-J['hips'][2]],1);rd/=np.maximum(np.linalg.norm(rd,axis=1,keepdims=True),1e-6);pu+=rd*(hem*.016)[:,None]+nu*(ax*.010)[:,None]
+    # distancia al borde para ribetes
+    from scipy.spatial import cKDTree
+    B0=bd&((pu[:,1]>J['neck'][1]-.12)|(ax>.4)) if outfit!='hoodie' else np.zeros(len(pu),bool);trim=np.ones(len(pu))
+    if B0.any():trim=np.clip(cKDTree(pu[B0]).query(pu)[0]/.06,0,1)
+    loose=np.clip(hem*(1 if outfit!='hoodie' else .5)+ax*.7+.08,0,1)
+    pieces.append(Piece(pu,qi,uvq[ups],wu,np.full(len(qi),P['shirt'] if outfit=='kit' else P['up']),loose,trim))
     if outfit!='kit':
-        pinch=smoothstep(low+.05,low,y)*(1 if outfit=='hoodie' else .2); pv=pv*(1-pinch[:,None]*.75)+(v+n*.014)*(pinch[:,None]*.75)
-    pq=Q[pf];pb=boundary(pq)&(y<crotch);pv[pb,1]=low;pv=smooth_boundary(pv,pq,pb,3);trim=np.where(pb,0,np.clip((y-low)/.06,0,1)) if outfit!='tee' else np.ones(len(v))
-    pieces.append(compact(pv,pq,W,P['shorts'],np.clip(leg*(.9 if outfit=='kit' else .35),0,1),uvq=planar_corner(v,pq),trim=trim))
-    # ---- calcetas ----
-    footw=sum(W[:,B[k+s]] for k in('foot','toe') for s in 'LR')
+        ids,qi=sub(p,q,qlow);pl=p[ids];leg=smoothstep(kneey+.1,anky,pl[:,1]);pieces.append(Piece(pl,qi,uvq[qlow],w[ids],np.full(len(qi),P['low']),leg*.35));hide|=a['dele']
+        hide|=(y<crotch)&(y>anky+.02)&(sum(W[:,B[k+s]] for k in('uparm','forearm','hand') for s in 'LR')<.3)
+    else:
+        # short deportivo generado sobre el cuerpo + calcetas
+        armw=sum(W[:,B[k+s]] for k in('uparm','forearm','hand') for s in 'LR');legB=sum(W[:,B[k+s]] for k in('thigh','shin','foot','toe') for s in 'LR')
+        top=crotch+.15;low=kneey+.06;pm=(armw<.3)&(y<top)&(y>low);pf=pm[Q].all(1);pv=smooth(v+n*.009,Q[pf],10);leg=smoothstep(crotch,low,y);c=np.where(v[:,0]>0,J['shinL'][0],J['shinR'][0]);cz=J['shinL'][2]
+        lo=np.stack([v[:,0]-c,0*y,v[:,2]-cz],1);lo/=np.maximum(np.linalg.norm(lo,axis=1,keepdims=True),1e-6);an=np.arctan2(lo[:,0],lo[:,2])
+        pv+=n*.004+lo*(leg*(.036+.009*np.sin(an*5+np.sign(v[:,0])*1.1)+.004*np.sin(an*9+2)))[:,None]*np.where((v[:,0]*lo[:,0]<0),.5,1)[:,None];pq=Q[pf];pb=boundary(pq)&(y<crotch);pv[pb,1]=low;pv=smooth_boundary(pv,pq,pb,3)
+        pieces.append(compact(pv,pq,W,P['shorts'],np.clip(leg*.9,0,1),uvq=planar_corner(v,pq),trim=np.where(pb,0,np.clip((y-low)/.06,0,1))))
+        km=(legB>.5)&(y<kneey-.05)&(y>anky-.02);kf=km[Q].all(1);guard=np.exp(-((y-(kneey+anky)/2)/.09)**4)*(v[:,2]>cz+.0)*np.exp(-((v[:,0]-c)/.04)**2)
+        kv=v+n*(.004+.006*smoothstep(kneey-.075,kneey-.055,y)+.007*guard)[:,None];kq=Q[kf];kb=boundary(kq)&(y>kneey-.15);kv[kb,1]=kneey-.052
+        pieces.append(compact(kv,kq,W,P['socks'],0,uvq=planar_corner(v,kq),trim=np.where(kb,0,np.clip((kneey-.052-y)/.06,0,1))))
+        hide|=((armw<.3)&(y<top)&(y>low+.04))|((legB>.5)&(y<kneey-.08))
+        hide|=a['dele']&(y>crotch)&(armw<.45)
+    # ---- tenis / tachones ----
+    p,w,a=fit(v,'clothes/shoes05/shoes05.mhclo');q=a['f'];lim=anky+(.012 if outfit=='kit' else .05);keep=(p[q][...,1]<lim).all(1);p=p+normals(p,q)*.0015
     if outfit=='kit':
-        km=(legw>.5)&(y<kneey-.05)&(y>anky-.03);kf=fall(km);kv=v+n*(.004+.006*smoothstep(kneey-.075,kneey-.055,y)+.004*smoothstep(anky+.05,kneey-.1,y)*(v[:,2]>cz))[:,None]
-        kq=Q[kf];kb=boundary(kq)&(y>kneey-.15);kv[kb,1]=kneey-.052;pieces.append(compact(kv,kq,W,P['socks'],0,uvq=planar_corner(v,kq),trim=np.where(kb,0,np.clip((kneey-.052-y)/.06,0,1))))
-    # ---- tachones: remesh con voxeles en Blender ----
-    for s in 'LR':
-        fm=(W[:,B['foot'+s]]+W[:,B['toe'+s]]>.4)&(y<anky+.03)
-        fqf=fall(fm);p=compact(v+n*.0055,Q[fqf],W,0,0,uvv=np.zeros((len(v),2)))
-        me=bpy.data.meshes.new('t');me.from_pydata(p.v.tolist(),[],[list(dict.fromkeys(q)) for q in p.q.tolist()]);ob=bpy.data.objects.new('t',me);bpy.context.collection.objects.link(ob)
-        import bmesh;bm=bmesh.new();bm.from_mesh(me);bmesh.ops.holes_fill(bm,edges=[e for e in bm.edges if e.is_boundary]);bm.to_mesh(me);bm.free()
-        bpy.context.view_layer.objects.active=ob
-        m=ob.modifiers.new('r','REMESH');m.mode='VOXEL';m.voxel_size=.0065
-        m=ob.modifiers.new('s','SMOOTH');m.factor=.6;m.iterations=9
-        m=ob.modifiers.new('d','DECIMATE');m.ratio=.22
-        dg=bpy.context.evaluated_depsgraph_get();me2=bpy.data.meshes.new_from_object(ob.evaluated_get(dg))
-        vv=np.array([x.co[:] for x in me2.vertices]);me2.calc_loop_triangles();tt=np.array([t.vertices[:] for t in me2.loop_triangles])
-        cen=vv.mean(0);vv[:,0]=cen[0]+(vv[:,0]-cen[0])*1.04;vv[:,2]=cen[2]+(vv[:,2]-cen[2])*1.05
-        z=(vv[:,2]-vv[:,2].min())/np.ptp(vv[:,2]);vv[:,1]=np.where(vv[:,1]<.02,.004+vv[:,1]*.35+.012*smoothstep(.86,1,z),vv[:,1])
-        dd=((vv[:,None]-p.v[None])**2).sum(-1).argmin(1);tq=np.concatenate([tt,tt[:,2:]],1)
-        yy=vv[tq].mean(1)[:,1];part=np.where(yy<.0155,P['sole'],P['shoe'])
-        c3=vv[tq];uvq=np.stack([(c3[...,2]-vv[:,2].min())/np.ptp(vv[:,2]),np.clip(c3[...,1]/.13,0,1)],-1)
-        pieces.append(Piece(vv,tq,uvq,p.w[dd],part,np.zeros(len(vv))));bpy.data.objects.remove(ob)
-    # ---- piel visible ----
-    hid=((torso)&(y<neckline-.03))|((armw>.5)&(arm<sleeve-.12))|((armw<.3)&(y<top)&(y>low+(.045 if outfit=='kit' else -.01)))|((footw>.4)&(y<anky+.0))
-    if outfit=='kit': hid|=(legw>.5)&(y<kneey-.075)
-    else: hid|=(legw>.5)&(y<low+.05)&(y<anky-.01)
-    kf=~hid[Q].all(1); pieces.append(compact(v,Q[kf],W,P['skin'],0,uvq=QU[kf]))
-    # ---- ojos y pestanas ----
-    for side in 'lr':
-        ef=G==f'helper-{side}-eye';q=F[ef];ids=np.unique(q);c=v[ids].mean(0);r=np.ptp(v[ids],axis=0).max()/2
-        uvv=np.zeros((len(v),2));uvv[:,0]=(v[:,0]-c[0])/r*.5+.5;uvv[:,1]=(v[:,1]-c[1])/r*.5+.5
-        back=(v[q].mean(1)[:,2]>c[2]-r*.3);pieces.append(compact(v,q[back],W,P['eye'],0,uvv=uvv))
-        for k in sorted('12',key=lambda k:-v[np.unique(F[G==f'helper-{side}-eyelashes-{k}'])][:,1].mean())[:1]:
-            lf=G==f'helper-{side}-eyelashes-{k}';pieces.append(compact(v,F[lf],W,P['lash'],0,uvv=np.zeros((len(v),2))))
+        st=p[:,1]<.018;p[~st,1]+=.004
+    ids,qi=sub(p,q,keep);pieces.append(Piece(p[ids],qi,a['uv'][a['fu']][keep],w[ids],np.full(len(qi),P['shoet']),np.zeros(len(ids))))
+    if outfit=='kit': # tacos
+        ps=p[ids]
+        for s in 'LR':
+            k=(ps[:,0]>0)==(s=='L');pp=ps[k];z0,z1=pp[:,2].min(),pp[:,2].max();ft=pp[pp[:,1]<.03]
+            for t,o in((.10,-.35),(.10,.35),(.24,0),(.56,-.55),(.56,.5),(.70,-.6),(.70,.55),(.86,-.3),(.86,.35)):
+                z=z0+(z1-z0)*t;b=ft[np.abs(ft[:,2]-z)<.02];
+                if len(b)<3:continue
+                cx=(b[:,0].min()+b[:,0].max())/2+o*(b[:,0].max()-b[:,0].min())*.42;R=8;V8=np.array([[cx+math.cos(i/R*6.283)*r,yy,z+math.sin(i/R*6.283)*r] for yy,r in((.013,.0085),(-.003,.0055)) for i in range(R)]+[[cx,-.003,z]])
+                fs=[[i,(i+1)%R,R+(i+1)%R,R+i] for i in range(R)]+[[R+i,R+(i+1)%R,2*R,2*R] for i in range(R)];ww=np.zeros((len(V8),len(BONES)));ww[:,B[('toe' if t>.65 else 'foot')+s]]=1;pieces.append(Piece(V8,np.array(fs),np.zeros((len(fs),4,2)),ww,np.full(len(fs),P['sole']),np.zeros(len(V8))))
+    footw=sum(W[:,B[k+s]] for k in('foot','toe') for s in 'LR');hide|=(footw>.4)&(y<anky+.02)
+    kf=~hide[Q].all(1);pieces.append(compact(v,Q[kf],W,P['skin'],0,uvq=QU[kf]))
+    # ---- ojos, cejas, pestanas ----
+    p,w,a=fit(v,'eyes/low-poly/low-poly.mhclo');q=a['f'];zc=[p[p[:,0]*s>0][:,2].mean() for s in(1,-1)];keep=p[q].mean(1)[:,2]>min(zc)-.002;ids,qi=sub(p,q,keep);pieces.append(Piece(p[ids],qi,a['uv'][a['fu']][keep],w[ids],np.full(len(qi),P['eye']),np.zeros(len(ids))))
+    for f,o,pt in(('eyebrows/eyebrow006/eyebrow006.mhclo',0,'brow'),('eyelashes/eyelashes02/eyelashes02.mhclo',.5,'lashc')):
+        p,w,a=fit(v,f);uvq=a['uv'][a['fu']].copy();uvq[...,0]=uvq[...,0]*.5+o;pieces.append(Piece(p,a['f'],uvq,w,np.full(len(a['f']),P[pt]),np.zeros(len(p))))
     return pieces,J
+def hairs(v,J,styles):
+    for k,f in styles.items():
+        p,w,a=fit(v,f'hair/{f}/{f}.mhclo');h=J['head'];q=a['f'];p=p-h;me=bpy.data.meshes.new('hair_'+k);me.from_pydata([[x,-z,yy] for x,yy,z in p.tolist()],[],[list(dict.fromkeys(f)) for f in q.tolist()]);ul=me.uv_layers.new(name='UVMap');U=[]
+        for f_,fu in zip(q.tolist(),a['fu'].tolist()):
+            for vi in dict.fromkeys(f_):U+=a['uv'][fu[f_.index(vi)]].tolist()
+        ul.data.foreach_set('uv',U);me.polygons.foreach_set('use_smooth',[True]*len(me.polygons));ob=bpy.data.objects.new('hair_'+k,me);bpy.context.collection.objects.link(ob)
+def ao(pieces):
+    from mathutils.bvhtree import BVHTree
+    V0=[];F0=[];o=0
+    for p in pieces:
+        if p.part[0] in(P['brow'],P['lashc']):continue
+        V0+=[Vector(x) for x in p.v.tolist()];F0+=[[i+o for i in dict.fromkeys(f)] for f in p.q.tolist()];o+=len(p.v)
+    T=BVHTree.FromPolygons(V0,F0);r=np.random.default_rng(1);D=r.normal(size=(40,3));D/=np.linalg.norm(D,axis=1,keepdims=True)
+    for p in pieces:
+        n=normals(p.v,p.q);A=np.ones(len(p.v))
+        for i,(x,m) in enumerate(zip(p.v,n)):
+            h=t=0;o=Vector(x+m*.004)
+            for d in D:
+                c=d@m
+                if c<.12:continue
+                t+=c;q=T.ray_cast(o,Vector(d),.35)
+                if q[0] is not None:h+=c*(1-q[3]/.35*.6)
+            A[i]=1-h/max(t,1e-6)
+        if p.part[0] in(P['brow'],P['lashc'],P['eye']):A[:]=1
+        p.ao=smoothv(A,p.q)
+def smoothv(a,q):
+    return smooth(np.stack([a,a,a],1),q,2)[:,0]
 
 def toblender(name,pieces,J,arm,ratio=1):
-    off=0;tr=[];vs=[];fs=[];uv=[];ws=[];pt=[];ls=[]
+    off=0;tr=[];aa=[];vs=[];fs=[];uv=[];ws=[];pt=[];ls=[]
     for p in pieces:
-        vs.append(p.v);fs.append(p.q+off);uv.append(p.uv);ws.append(p.w);pt.append(p.part);ls.append(p.loose);tr.append(p.trim);off+=len(p.v)
-    vs=np.concatenate(vs);fs=np.concatenate(fs);uv=np.concatenate(uv);ws=np.concatenate(ws);pt=np.concatenate(pt);ls=np.concatenate(ls);tr=np.concatenate(tr)
+        vs.append(p.v);fs.append(p.q+off);uv.append(p.uv);ws.append(p.w);pt.append(p.part);ls.append(p.loose);tr.append(p.trim);aa.append(getattr(p,'ao',np.ones(len(p.v))));off+=len(p.v)
+    vs=np.concatenate(vs);fs=np.concatenate(fs);uv=np.concatenate(uv);ws=np.concatenate(ws);pt=np.concatenate(pt);ls=np.concatenate(ls);tr=np.concatenate(tr);aa=np.concatenate(aa)
     me=bpy.data.meshes.new(name);faces=[list(dict.fromkeys(f)) for f in fs.tolist()];keep=[i for i,f in enumerate(faces) if len(f)>2]
     me.from_pydata(np.stack([vs[:,0],-vs[:,2],vs[:,1]],1).tolist(),[],[faces[i] for i in keep])
     ul=me.uv_layers.new(name='UVMap');ca=me.color_attributes.new('Col','FLOAT_COLOR','CORNER')
@@ -207,7 +269,7 @@ def toblender(name,pieces,J,arm,ratio=1):
     for i in keep:
         f=fs[i].tolist()
         for vi in faces[i]:
-            U+=uv[i][f.index(vi)].tolist();C+=[pt[i]/16,ls[vi],tr[vi],1]
+            U+=uv[i][f.index(vi)].tolist();C+=[pt[i]/16,ls[vi],tr[vi],aa[vi]]
     ul.data.foreach_set('uv',U);ca.data.foreach_set('color',C)
     me.polygons.foreach_set('use_smooth',[True]*len(me.polygons))
     ob=bpy.data.objects.new(name,me);bpy.context.collection.objects.link(ob)
@@ -247,7 +309,7 @@ def hair(v,J,style):
         for i in range(11):
             for k in range(R): q.append([base+i*R+k,base+i*R+(k+1)%R,base+(i+1)*R+(k+1)%R,base+(i+1)*R+k])
     if style=='cap': # visera
-        base=len(vv);N=16;yb=ey[1]+.058-h[1];zf=ey[2]-h[2]+.018
+        base=len(vv);N=16;yb=ey[1]+.058-h[1];zf=max(q[2] for q in vv if abs(q[0])<.02 and q[1]<yb+.03)-.012
         for r in range(6):
             for i in range(N+1):
                 a=(i/N-.5)*2;l=r/5;vv.append([a*(.078+.006*l),yb-.012*l-.022*a*a*(.6+.4*l),zf-.065*a*a+l*.075*math.sqrt(max(0,1-a**4))])
@@ -299,16 +361,17 @@ def export(path):
     bpy.ops.export_scene.gltf(filepath=path,export_format='GLB',export_animations=False,export_skins=True,export_materials='NONE',export_apply=False,export_vertex_color='ACTIVE',export_all_vertex_colors=True,export_yup=True,export_def_bones=False,export_rest_position_armature=True)
 def reset(): bpy.ops.wm.read_factory_settings(use_empty=True)
 VAR=dict(a=(dict(caucasian=.55,african=.25,asian=.2),'male',.55,-.05),b=(dict(african=1),'male',.6,-.15),c=(dict(asian=.7,caucasian=.3),'male',.1,.1),d=(dict(caucasian=1),'male',.25,.35),f=(dict(caucasian=.5,asian=.25,african=.25),'female',.2,-.1))
+MALE=dict(short='short01',quiff='short02',side='short04',afro='afro01')
 if __name__=='__main__':
+    import sys
+    only=sys.argv[1] if len(sys.argv)>1 else 'abcdf'
     for k,(mix,gen,mu,we) in VAR.items():
-        reset();v=shape(mix,gen,mu,we)
-        J=joints(v);arm=armature('rig',J)
-        for o in('kit','tee','hoodie'):
-            pc,_=make(v,o)
-            if k=='a': toblender(o+'_hi',pc,J,arm)
-            toblender(o+'_lo',pc,J,arm,.30)
+        if k not in only:continue
+        reset();fem=k=='f';v=shape(mix,gen,mu,we);J=joints(v);arm=armature('rig',J)
+        for o in(('kit','tee','hoodie') if not fem else ('kit','tee')):
+            pc,_=make(v,o,fem);ao(pc)
+            if k=='a':toblender(o+'_hi',pc,J,arm)
+            toblender(o+'_lo',pc,J,arm,.42)
+        hairs(v,J,MALE if not fem else dict(tail='ponytail01',bob='bob01'))
+        if k=='a':hair(v,J,'cap')
         export(f'{OUT}/char_{k}.glb')
-        if k=='a':
-            skin_texture(v);reset()
-            for s in('short','curly','long','cap'): hair(v,J,s)
-            bpy.ops.export_scene.gltf(filepath=OUT+'/hair.glb',export_format='GLB',export_materials='NONE',export_apply=True,export_animations=False)

@@ -2,3 +2,5 @@ node_modules
 dist
 __pycache__
 *.log
+public/_t
+public/assets/props_raw.glb
